@@ -36,3 +36,6 @@ from .is_in_map_cmd import IsInMapCmd
 from .is_not_in_map_cmd import IsNotInMapCmd
 from .start_aggro_cmd import StartAggroCmd
 from .stop_aggro_cmd import StopAggroCmd
+from .packet_cmd import PacketCmd
+from .is_member_cmd import IsMemberCmd
+from .is_not_member_cmd import IsNotMemberCmd
