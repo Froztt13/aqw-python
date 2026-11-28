@@ -1413,7 +1413,7 @@ class SlaveryApi:
         return statuses
 
     def get_version(self):
-        return "v1.1.0"
+        return "v1.3.0"
 
     def get_telemetry(self, username=""):
         from datetime import datetime
