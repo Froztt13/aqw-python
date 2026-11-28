@@ -25,8 +25,8 @@ class Monster:
         self.mon_map_id: str = str(json_data['MonMapID'])
         self.mon_id: str = str(json_data['MonID'])
         self.is_alive: bool = int(json_data['intState']) > 0
-        self.current_hp: int = json_data['intHP']
-        self.max_hp: int = json_data['intHPMax']
+        self.current_hp: int = int(json_data['intHP'])
+        self.max_hp: int = int(json_data['intHPMax'])
         # Was str(json_data.get('tes', None)), which stores the literal string
         # "None" whenever the field is absent.
         self.tes: str = json_data.get('tes') or ""

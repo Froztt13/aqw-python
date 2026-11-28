@@ -64,6 +64,12 @@
                             <span class="count-badge" id="badge-slave-count">0 Accounts</span>
                         </div>
                         <div class="card-header-actions">
+                            <button class="btn btn-small btn-secondary" id="btn-open-telemetry" title="View Real-Time Bot Telemetry">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" class="btn-icon">
+                                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                                </svg>
+                                <span>Telemetry</span>
+                            </button>
                             <button class="btn btn-small btn-primary" id="btn-toggle-add-form">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="btn-icon">
                                     <line x1="12" y1="5" x2="12" y2="19"></line>
@@ -529,7 +535,7 @@
                 <div class="drops-header-actions">
                     <span class="drops-summary-text" id="tel-drops-summary">0 item drop(s) recorded in session</span>
                 </div>
-                <div class="drops-table-wrapper">
+                <div class="drops-table-wrapper" id="tel-drops-table-wrapper">
                     <table class="drops-table">
                         <thead>
                             <tr>

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ultra Gramiel</title>
+    <link rel="stylesheet" href="/temple/style.css">
+    <link rel="stylesheet" href="/cfg.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+    <script src="/components.js"></script>
+</head>
+<body>
+    <div class="app-container">
+        <header class="app-header">
+            <div class="brand">
+                <div class="brand-text">
+                    <div class="title-row">
+                        <h1>Ultra Gramiel</h1>
+                        <span class="version-badge">4-pane</span>
+                    </div>
+                    <p>Four panes for <code>ultragramiel</code> (Quest 10301 &mdash; <em>Gramiel the Graceful's Insignia</em>), like <code>ultra_grammiel.bat</code>.
+                       Clears Grace Crystals in each slot's <code>kill_order</code> with defense-shattering taunt rotation, then fights Gramiel The Graceful with <code>Point</code> taunt rotation &amp; party heal (&lt;50% HP). Scroll of Enrage is required (min 100).</p>
+                </div>
+            </div>
+            <div class="header-controls">
+                <div class="global-config-group">
+                    <div class="input-inline">
+                        <label for="server">Server</label>
+                        <server-select id="server" value="Alteon"></server-select>
+                    </div>
+                    <div class="input-inline">
+                        <label for="room">Room</label>
+                        <input type="number" id="room" value="9099">
+                    </div>
+                </div>
+                <span id="msg" class="cfg-msg"></span>
+                <button class="btn btn-success" id="btn-start">START</button>
+                <button class="btn btn-danger hidden" id="btn-stop">STOP</button>
+            </div>
+        </header>
+
+        <main class="app-body">
+            <div class="monsters-panel hidden" id="monsters-panel">
+                <div class="monsters-panel-title">Monsters HP</div>
+                <div class="monsters-list" id="monsters-list"></div>
+            </div>
+            <div class="slots-grid" id="slots"></div>
+        </main>
+
+        <footer class="app-console">
+            <div class="console-tabs-bar">
+                <div class="tabs-list" id="console-tabs-list"></div>
+                <div class="console-actions">
+                    <div class="console-checkbox-wrapper">
+                        <input type="checkbox" id="chk-auto-scroll" checked>
+                        <label for="chk-auto-scroll">Auto-Scroll</label>
+                    </div>
+                    <button class="btn btn-small btn-secondary" id="btn-clear-logs">Clear Logs</button>
+                </div>
+            </div>
+            <div style="display:flex;flex:1;min-height:0;">
+                <div class="console-viewport" id="log"></div>
+            </div>
+        </footer>
+    </div>
+
+    <script src="main.js"></script>
+</body>
+</html>
+

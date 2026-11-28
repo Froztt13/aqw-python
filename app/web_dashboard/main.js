@@ -76,6 +76,10 @@ document.addEventListener('DOMContentLoaded', () => {
             title: "Ultra Speaker",
             subtitle: "Four-pane Ultra Speaker party with per-pane role selection"
         },
+        ultra_gramiel: {
+            title: "Ultra Gramiel",
+            subtitle: "Four-pane Ultra Gramiel party (Quest 10301, Crystal kill order & taunt rotation)"
+        },
         players: {
             title: "Config Player",
             subtitle: "Saved usernames and passwords shared by every bot menu"
@@ -318,6 +322,21 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 setBotActiveState('eclipse', false);
             }
+
+            // 4b. Process Ultra Bots nav dots
+            [
+                { key: 'ultra_daily', label: 'Ultra Daily' },
+                { key: 'ultra_speaker', label: 'Ultra Speaker' },
+                { key: 'ultra_gramiel', label: 'Ultra Gramiel' }
+            ].forEach(({ key, label }) => {
+                const dot = document.getElementById(`nav-dot-${key}`);
+                const isRunning = !!(data[key] && data[key].running);
+                if (isRunning) activeBots.push(label);
+                if (dot) {
+                    if (isRunning) dot.classList.add('active');
+                    else dot.classList.remove('active');
+                }
+            });
 
             // 5. Update Topbar Running Timer & Cleared Pills
             const topbarTimerPill = document.getElementById('topbar-timer-pill');

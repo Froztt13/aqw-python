@@ -602,6 +602,12 @@ document.addEventListener('DOMContentLoaded', () => {
                             </svg>
                         </button>
                         <div class="action-dropdown hidden" id="action-dropdown-${s.id}">
+                            <button class="action-item telemetry" data-action="telemetry" data-id="${s.id}">
+                                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                                </svg>
+                                <span>Telemetry</span>
+                            </button>
                             <button class="action-item edit" data-action="edit" data-id="${s.id}">
                                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
                                     <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
@@ -675,6 +681,11 @@ document.addEventListener('DOMContentLoaded', () => {
             if (dropdown) dropdown.classList.add('hidden');
 
             if (!slave) return;
+
+            if (action === 'telemetry') {
+                openTelemetryModal(slave.username);
+                return;
+            }
 
             if (action === 'delete') {
                 if (confirm(`Delete account ${slave.username}?`)) {
@@ -1257,9 +1268,16 @@ document.addEventListener('DOMContentLoaded', () => {
     // 9. PLAYER TELEMETRY MODAL CONTROLLER
     // ==========================================
     const modalPlayerTelemetry = document.getElementById('modal-player-telemetry');
+    const btnOpenTelemetry = document.getElementById('btn-open-telemetry');
     const btnCloseTelemetryModal = document.getElementById('btn-close-telemetry-modal');
     const btnCloseTelemetryModalFt = document.getElementById('btn-close-telemetry-modal-ft');
     const telSelectAccount = document.getElementById('tel-select-account');
+
+    function getWebviewApi() {
+        if (window.pywebview && window.pywebview.api) return window.pywebview.api;
+        if (window.parent && window.parent.pywebview && window.parent.pywebview.api) return window.parent.pywebview.api;
+        return null;
+    }
 
     const telModalUsername = document.getElementById('tel-modal-username');
     const telModalClass = document.getElementById('tel-modal-class');
@@ -1295,6 +1313,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const telDropsCount = document.getElementById('tel-drops-count');
     const telDropsSummary = document.getElementById('tel-drops-summary');
+    const telDropsTableWrapper = document.getElementById('tel-drops-table-wrapper');
     const telDropsTbody = document.getElementById('tel-drops-tbody');
     const telDropsEmpty = document.getElementById('tel-drops-empty');
 
@@ -1322,7 +1341,18 @@ document.addEventListener('DOMContentLoaded', () => {
             modalPlayerTelemetry.classList.remove('hidden');
         }
 
+        // Reset to first tab
+        modalTelemetryTabs.forEach(t => t.classList.remove('active'));
+        modalTelemetryContents.forEach(c => c.classList.remove('active'));
+        const firstTab = document.querySelector('#modal-player-telemetry .modal-tab[data-tab="tab-tel-state"]');
+        if (firstTab) firstTab.classList.add('active');
+        const firstContent = document.getElementById('tab-tel-state');
+        if (firstContent) firstContent.classList.add('active');
+
         const slaves = (globalConfig && Array.isArray(globalConfig.slaves)) ? globalConfig.slaves : [];
+        if (!username && telSelectAccount && telSelectAccount.value) {
+            username = telSelectAccount.value;
+        }
         if (!username && slaves.length > 0 && slaves[0].username) {
             username = slaves[0].username;
         }
@@ -1331,16 +1361,24 @@ document.addEventListener('DOMContentLoaded', () => {
         // Populate accounts selector
         if (telSelectAccount) {
             telSelectAccount.innerHTML = '';
-            slaves.forEach(s => {
-                if (!s || !s.username) return;
+            if (slaves.length === 0 && currentTelemetryUsername) {
                 const opt = document.createElement('option');
-                opt.value = s.username;
-                opt.textContent = `${s.username} (${s.char_class || 'Class'})`;
-                if (currentTelemetryUsername && s.username.toLowerCase() === currentTelemetryUsername.toLowerCase()) {
-                    opt.selected = true;
-                }
+                opt.value = currentTelemetryUsername;
+                opt.textContent = currentTelemetryUsername;
+                opt.selected = true;
                 telSelectAccount.appendChild(opt);
-            });
+            } else {
+                slaves.forEach(s => {
+                    if (!s || !s.username) return;
+                    const opt = document.createElement('option');
+                    opt.value = s.username;
+                    opt.textContent = `${s.username} (${s.char_class || 'Class'})`;
+                    if (currentTelemetryUsername && s.username.toLowerCase() === currentTelemetryUsername.toLowerCase()) {
+                        opt.selected = true;
+                    }
+                    telSelectAccount.appendChild(opt);
+                });
+            }
         }
 
         // Set initial header info immediately
@@ -1367,6 +1405,12 @@ document.addEventListener('DOMContentLoaded', () => {
         stopTelemetryModalPolling();
     }
     window.closeTelemetryModal = closeTelemetryModal;
+
+    if (btnOpenTelemetry) {
+        btnOpenTelemetry.addEventListener('click', () => {
+            openTelemetryModal();
+        });
+    }
 
     if (btnCloseTelemetryModal) {
         btnCloseTelemetryModal.addEventListener('click', closeTelemetryModal);
@@ -1409,9 +1453,20 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function pollTelemetryDetails() {
-        if (!currentTelemetryUsername) return;
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.get_telemetry) {
-            window.pywebview.api.get_telemetry(currentTelemetryUsername).then(data => {
+        if (!currentTelemetryUsername) {
+            const slaves = (globalConfig && Array.isArray(globalConfig.slaves)) ? globalConfig.slaves : [];
+            if (slaves.length > 0 && slaves[0].username) {
+                currentTelemetryUsername = slaves[0].username;
+                if (telSelectAccount) telSelectAccount.value = currentTelemetryUsername;
+            } else {
+                return;
+            }
+        }
+
+        const api = getWebviewApi();
+        const fetchFn = api && (api.get_telemetry || api.slavery_get_telemetry);
+        if (fetchFn) {
+            fetchFn.call(api, currentTelemetryUsername).then(data => {
                 renderTelemetryData(data);
             }).catch(err => {
                 console.error("Telemetry fetch error:", err);
@@ -1570,6 +1625,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (drops.length > 0) {
             if (telDropsEmpty) telDropsEmpty.classList.add('hidden');
+            if (telDropsTableWrapper) telDropsTableWrapper.classList.remove('hidden');
             if (telDropsTbody) {
                 telDropsTbody.innerHTML = drops.map(d => {
                     const acTag = d.is_acs ? '<span class="badge-ac">AC</span>' : '';
@@ -1601,6 +1657,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         } else {
             if (telDropsTbody) telDropsTbody.innerHTML = '';
+            if (telDropsTableWrapper) telDropsTableWrapper.classList.add('hidden');
             if (telDropsEmpty) telDropsEmpty.classList.remove('hidden');
         }
     }
@@ -1614,8 +1671,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 const itemName = btn.getAttribute('data-name');
                 btn.disabled = true;
                 btn.textContent = 'Picking...';
-                if (window.pywebview && window.pywebview.api && window.pywebview.api.pickup_drop) {
-                    window.pywebview.api.pickup_drop(currentTelemetryUsername, itemId).then(res => {
+                const api = getWebviewApi();
+                const pickupFn = api && (api.pickup_drop || api.slavery_pickup_drop);
+                if (pickupFn) {
+                    pickupFn.call(api, currentTelemetryUsername, itemId).then(res => {
                         if (res && res.success) {
                             showToast(`Picked up drop: ${itemName}`);
                             pollTelemetryDetails();
@@ -1629,6 +1688,10 @@ document.addEventListener('DOMContentLoaded', () => {
                         btn.disabled = false;
                         btn.textContent = 'Pick Up';
                     });
+                } else {
+                    showToast('Backend API not available', true);
+                    btn.disabled = false;
+                    btn.textContent = 'Pick Up';
                 }
             }
         });
