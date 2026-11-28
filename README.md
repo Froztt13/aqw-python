@@ -1,88 +1,95 @@
 # AQW Python Bot
 
-A comprehensive automation toolkit for AdventureQuest Worlds (AQW) that enables automated farming, questing, and combat operations.
+A comprehensive automation toolkit and desktop control hub for **AdventureQuest Worlds (AQW)** supporting Grimlite-Li `.gbot` scripts, sequential command queues, async Python bot scripts, and multi-account ultra/dungeon coordination.
 
 > **Notice**: This software is designed for educational purposes and to assist with repetitive in-game tasks. Users are responsible for ensuring compliance with AQW's terms of service.
 
 ## Features
 
-- **Dual Automation Modes**: Simple command queue system and advanced Python scripting capabilities
-- **Quest Management**: Automated quest acceptance and completion
-- **Combat System**: Intelligent monster targeting and skill execution
-- **Inventory Control**: Automated item purchasing, selling, equipping, and management
-- **Bank Integration**: Seamless item transfers between inventory and bank storage
-- **Navigation System**: Automated map and location movement
-- **Safety Mechanisms**: Built-in error handling and connection management
+- **Grimlite-Li `.gbot` Support**: Parse, inspect, and execute `.gbot` bot files via CLI (`run_gbot.py`) or the AQW Solo Bot Hub UI, backed by Grimoire-compatible commands (`commands/`) and conditional statements (`commands/statements/`).
+- **AQW Bot Hub (Desktop GUI)**: PyWebView + Bottle web dashboard (`app/build_hub_app.py`) with multi-account management, live telemetry, and dedicated panels:
+  - **AQW Solo Bot** (supports `bot/`, `bot_cmds/`, and `.gbot` with live sequential command highlighting)
+  - **Slavery Bot**, **Temple Bot**, and **Maid Eclipse**
+  - **Ultra Daily**, **Ultra Speaker**, **Ultra Gramiel**, and **Weekly Doom**
+  - **Config Player** (`players.json` management)
+- **Dual Scripting Modes**:
+  - **Sequential Command Mode** (`bot_cmds/`) for ordered command lists and `.gbot` workflows
+  - **Scriptable Async Mode** (`bot/`) with full `async/await` control via `core/command.py`
+- **Quest, Combat, Inventory & Bank Automation**: Priority monster targeting (`templates/hunt.py`), skill rotations, quest accept/turn-in, buy/sell/equip, bank swaps, and map/cell navigation.
 
 ## System Requirements
 
 - **Python 3.9 or higher** - [Download Python](https://www.python.org/downloads/)
 
-## Installation Guide
+## Installation
 
-### Step 1: Repository Acquisition
-
-1. Open your terminal or command prompt interface
-2. Clone the repository using Git:
+1. Clone the repository:
    ```bash
    git clone https://github.com/Froztt13/aqw-python.git
-   ```
-3. Navigate to the project directory:
-   ```bash
    cd aqw-python
    ```
+2. (Recommended) Create and activate a virtual environment, then install dependencies:
+   ```bash
+   python -m venv venv
+   source venv/bin/activate        # macOS / Linux
+   # venv\Scripts\activate         # Windows
 
-### Step 2: Dependency Installation
+   pip install -r requirements.txt
+   ```
 
-Install the required Python packages:
+## Usage
+
+### 1. AQW Bot Hub (Desktop App)
+
+Run the desktop hub directly from source:
 ```bash
-pip install -r requirements.txt
+python app/build_hub_app.py
 ```
 
-Installation is now complete. You may proceed to the usage section.
+Build standalone executables with PyInstaller:
+```bash
+# macOS (.app bundle in dist/AQW_Bot_Hub.app)
+python app/build_hub_app.py build
 
-## Usage Instructions
+# Windows (.exe in dist/AQW_Bot_Hub-Windows.exe)
+python app/build_hub_app_win.py
+```
 
-### Mode 1: Sequential Command Execution
+### 2. Running Grimlite-Li `.gbot` Files (`run_gbot.py`)
 
-This mode is suitable for users requiring simple automation tasks.
+Inspect a `.gbot` file without logging in:
+```bash
+python run_gbot.py path/to/bot.gbot --inspect
+```
 
-**Functionality**: Executes predefined commands in sequential order
+Run a `.gbot` file directly:
+```bash
+python run_gbot.py path/to/bot.gbot -u "username" -p "password" -s "Twilly" -r 9099
+```
 
-**Example execution**:
+Optional flags:
+- `--debug`: Enable debug logging
+- `-r, --room`: Override private room number
+
+You can also browse and run `.gbot` files inside **AQW Bot Hub -> AQW Solo Bot**, which displays the parsed command sequence on the right panel and highlights the active command while running.
+
+### 3. Sequential Command Execution (`bot_cmds/`)
+
+Ideal for ordered command sequences.
+
+Run an existing sequential bot:
 ```bash
 python -m bot_cmds.bot_tes
 ```
 
-**Process**:
-1. Locate script files in the `bot_cmds/` directory
-2. Each script contains ordered command sequences
-3. The bot processes commands systematically
-4. Scripts are easily modified and comprehensible
-
-**Creating Custom Sequential Command Bots**:
-
-To create your own sequential command execution bot:
-
-1. **Available Commands**: Navigate to `D:\Python\aqw-python\commands` directory to access all available commands
-2. **Command Structure**: Each command file contains predefined automation functions
-3. **Create Custom Script**: Create a new Python file in the `bot_cmds/` directory
-4. **Import Commands**: Import the required commands from the commands directory
-5. **Sequence Execution**: Arrange commands in the desired execution order
-6. **Configuration**: Modify parameters and settings as needed
-
-**Example Custom Bot Structure**:
-
-Refer to `D:\Python\aqw-python\bot_cmds\bot_tes.py` for a complete working example:
-
+Example custom script in `bot_cmds/`:
 ```python
+import asyncio
 from core.bot import Bot
 import commands as cmd
 from templates.attack import attack_monster
 from templates.general import un_bank_items
-import asyncio
 
-# Initialize variables
 drop_whitelist = [
     "Unidentified 19",
     "Unidentified 13",
@@ -93,21 +100,19 @@ drop_whitelist = [
     "Voucher of Nulgath (non-mem)",
     "Random Weapon of Nulgath",
     "Gem of Nulgath",
-    "Relic of Chaos"
+    "Relic of Chaos",
 ]
 
-# Initialize bot
 b = Bot(
     roomNumber=9099,
     itemsDropWhiteList=drop_whitelist,
     cmdDelay=1000,
     showLog=True,
     showDebug=False,
-    showChat=True
+    showChat=True,
 )
 b.set_login_info("username", "password", "server")
 
-# Arrange commands
 b.add_cmds([
     *un_bank_items(items=drop_whitelist),
     cmd.RegisterQuestCmd(2857),
@@ -116,116 +121,65 @@ b.add_cmds([
     cmd.LabelCmd("ATK"),
     *attack_monster(monster_name="Staff of Inversion,Escherion"),
     cmd.ToLabelCmd("ATK"),
-    cmd.StopBotCmd()
+    cmd.StopBotCmd(),
 ])
 
-# Start bot
 asyncio.run(b.start_bot())
 ```
 
-**Bot Structure Explanation**:
-- **Import Required Modules**: Bot class, commands, templates
-- **Initialize Variables**: Define drop whitelist and bot settings
-- **Create Bot Instance**: Configure room, delay, logging preferences
-- **Set Login Credentials**: Provide username, password, and server
-- **Add Command Sequence**: Arrange commands in execution order
-- **Start Bot Execution**: Run the bot asynchronously
+### 4. Scriptable Async Mode (`bot/` & `start.py`)
 
-### Mode 2: Advanced Python Scripting
+For complex automation with full `async/await` control via `Command` in `core/command.py`.
 
-This mode provides comprehensive control over bot behavior for experienced users.
-
-**Functionality**: Custom Python code implementation for complex automation scenarios
-
-**Example execution**:
+Run interactively with `start.py`:
 ```bash
 python start.py
 ```
+Then enter your credentials and module path (e.g., `bot.nulgath.larvae`).
 
-**Process**:
-1. Utilize the `bot/` package to access bot functionalities
-2. Develop custom Python scripts
-3. Implement sophisticated farming and questing routines
-4. Complete customization and flexibility
-
-**Advanced Command Integration**:
-
-For advanced Python scripting, you can access the comprehensive command class located at `D:\Python\aqw-python\core\command.py`:
-
-1. **Command Class**: The `Command` class in `core/command.py` provides access to all bot functionalities
-2. **Complete API**: Access to quest management, item operations, combat system, and navigation
-3. **Method Integration**: Direct method calls for precise control over bot behavior
-4. **Error Handling**: Built-in error handling and safety mechanisms
-5. **Asynchronous Support**: Full async/await support for complex operations
-
-**Example Advanced Script Structure**:
+Example async routine:
 ```python
-from core.command import Command
 from core.bot import Bot
+from core.command import Command
 
-# Initialize bot and command instances
-bot = Bot()
+bot = Bot(isScriptable=True)
 cmd = Command(bot)
 
-# Advanced automation with full control
-async def advanced_farming_routine():
+async def main(cmd: Command):
     await cmd.join_map("escherion")
     await cmd.jump_cell("Boss", "Left")
 
-    # Complex logic and conditions
-    skills = [0,1,2,0,3,4]
+    skills = [0, 1, 2, 0, 3, 4]
     skill_index = 0
     while cmd.is_player_alive():
         await cmd.use_skill(skills[skill_index], "Staff of Inversion,Escherion")
-        skill_index = skill_index + 1
-        if skill_index >= len(skills):
-            skill_index = 0
+        skill_index = (skill_index + 1) % len(skills)
         await cmd.sleep(100)
 ```
 
-**Key Command Class Features**:
-- **Quest Operations**: `accept_quest()`, `turn_in_quest()`, `ensure_accept_quest()`
-- **Item Management**: `buy_item()`, `sell_item()`, `equip_item()`, `bank_to_inv()`
-- **Combat Control**: `use_skill()`, `start_aggro()`, `leave_combat()`
-- **Navigation**: `join_map()`, `jump_cell()`, `goto_player()`
-- **Player Information**: `get_player()`, `is_player_alive()`, `get_monster_hp()`
+## Project Structure
 
-## Command Documentation
+- `app/`: Desktop hub packagers (`build_hub_app.py`, `build_hub_app_win.py`, `build_slavery_app.py`) and `web_dashboard/` UI
+- `bot/`: Scriptable async bots (including `ultra/`, `archmage/`, `dragon_of_time/`, `nulgath/`, `slavery/`, `templeshrine/`)
+- `bot_cmds/`: Sequential command-list bots
+- `commands/`: Built-in and Grimoire-compatible commands, plus `commands/statements/`
+- `core/`: Core bot engine (`bot.py`, `command.py`, `player.py`, `utils.py`)
+- `gbot/`: Grimlite-Li `.gbot` parser and bot builder (`loader.py`)
+- `handlers/`: Server packet handlers
+- `model/`: Game data models (items, monsters, quests, auras, skills, enhancements)
+- `templates/`: Reusable combat and farming templates (`hunt.py`, `attack.py`, `general.py`)
+- `tests/`: Unit tests
+- `run_gbot.py`: CLI entrypoint for `.gbot` files
+- `start.py`: Interactive CLI entrypoint for `bot/` modules
 
-For detailed function documentation and method references, please refer to the official documentation:
+## Running Tests
 
-**Documentation Website**: [https://froztt13.github.io/aqw-python/](https://froztt13.github.io/aqw-python/)
+```bash
+python -m unittest discover -s tests -v
+```
 
-**Currently Available**:
-- Complete function documentation for the Command class
-- Method parameters and return values
-- Usage examples for individual functions
-- API reference documentation
+## Documentation
 
-**For Complete Examples and Templates**:
-- Sequential command examples: `D:\Python\aqw-python\bot_cmds\bot_tes.py`
-- Command templates: `D:\Python\aqw-python\templates\`
-- Available commands: `D:\Python\aqw-python\commands\`
+For detailed API documentation and method references for `Command`:
 
-## Docker Deployment (Optional)
-
-For users familiar with containerized applications:
-
-1. **Build and initialize**:
-   ```bash
-   docker-compose up --build -d
-   ```
-
-2. **Terminate containers**:
-   ```bash
-   docker-compose down
-   ```
-
-3. **Access container logs**:
-   ```bash
-   docker-compose logs
-   ```
-
----
-
-For detailed documentation and advanced usage instructions, visit: [https://froztt13.github.io/aqw-python/](https://froztt13.github.io/aqw-python/)
+- **Documentation Website**: [https://froztt13.github.io/aqw-python/](https://froztt13.github.io/aqw-python/)
