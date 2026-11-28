@@ -68,6 +68,7 @@ def build_windows(enable_console=False):
         f"--add-data=abstracts;abstracts",
         f"--add-data=templates;templates",
         f"--add-data=bot_cmds;bot_cmds",
+        f"--add-data=gbot;gbot",
         "--collect-all=webview",
         "--collect-all=clr_loader",
         "--collect-all=pythonnet",
@@ -80,12 +81,14 @@ def build_windows(enable_console=False):
         "--hidden-import=webview.platforms.winforms",
         "--hidden-import=webview.platforms.edgechromium",
         "--hidden-import=commands",
+        "--hidden-import=commands.statements",
         "--hidden-import=abstracts",
         "--hidden-import=templates",
         "--hidden-import=bot_cmds",
         "--hidden-import=handlers",
         "--hidden-import=model",
-        "--hidden-import=core"
+        "--hidden-import=core",
+        "--hidden-import=gbot"
     ]
     
     if not enable_console:

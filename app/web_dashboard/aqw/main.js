@@ -87,12 +87,12 @@
         el('f-farm').value = a.farm_class || '';
         el('f-solo').value = a.solo_class || '';
         el('f-whitelist').value = Array.isArray(a.whitelist) ? a.whitelist.join(', ') : (a.whitelist || '');
-        el('f-player').value = '';
         el('editor-title').textContent = tabLabel(active);
         renderEditorStatus();
         renderLog();
         el('chk-items').checked = !!a._showItems;
         updateItemsCard();
+        refreshScriptCommands();
     }
 
     function syncFromEditor() {
@@ -235,7 +235,7 @@
 
     // ---- status -----------------------------------------------------
     function setEditorDisabled(disabled) {
-        ['f-player', 'f-user', 'f-pass', 'f-server', 'f-room',
+        ['f-user', 'f-pass', 'f-server', 'f-room',
          'f-script', 'f-farm', 'f-solo', 'f-whitelist', 'btn-browse'].forEach(function (id) {
             var node = el(id);
             if (node) { node.disabled = disabled; }
@@ -259,12 +259,16 @@
         renderAccountToggle(!!s);
         setEditorDisabled(!!s);
         if (!s) {
-            badge.textContent = 'Offline'; badge.style.color = '';
+            badge.textContent = 'Offline';
+            badge.className = 'status-badge';
+            badge.style.color = '';
             sub.textContent = 'not running';
             st.innerHTML = '<span class="pill">idle</span>';
             return;
         }
-        badge.textContent = 'Online'; badge.style.color = '#34d399';
+        badge.textContent = 'Online';
+        badge.className = 'status-badge online';
+        badge.style.color = '';
         sub.textContent = 'running';
         var hp = s.max_hp ? Math.round(s.hp / s.max_hp * 100) : 0;
         st.innerHTML =
@@ -275,6 +279,113 @@
     }
 
     var runningStatus = {};   // username -> status object
+    var currentCommandsKey = '';
+    var currentCommandsList = [];
+    var lastHighlightedIdx = -1;
+
+    function padCmdIdx(idx, total) {
+        var width = total >= 100 ? 3 : 2;
+        var s = String(idx);
+        while (s.length < width) { s = '0' + s; }
+        return '[' + s + ']';
+    }
+
+    function syncCmdsPanelHeight() {
+        var panel = el('cmds-panel');
+        var accCard = el('account-card');
+        if (!panel || !accCard || panel.style.display === 'none') return;
+        if (window.innerWidth <= 960) {
+            panel.style.height = '';
+            return;
+        }
+        var h = accCard.offsetHeight;
+        if (h > 0) { panel.style.height = h + 'px'; }
+    }
+
+    function renderCommandsList() {
+        var panel = el('cmds-panel');
+        var listEl = el('cmds-list');
+        var countEl = el('cmds-count');
+        if (!panel || !listEl) return;
+
+        if (!currentCommandsList.length) {
+            panel.style.display = 'none';
+            panel.style.height = '';
+            listEl.innerHTML = '';
+            lastHighlightedIdx = -1;
+            return;
+        }
+        panel.style.display = '';
+        syncCmdsPanelHeight();
+        if (countEl) { countEl.textContent = '(' + currentCommandsList.length + ')'; }
+        var total = currentCommandsList.length;
+        listEl.innerHTML = currentCommandsList.map(function (c) {
+            var kind = c.kind || 'default';
+            return '<div class="aqw-cmd-row cmd-' + esc(kind) + '" data-idx="' + c.index + '" title="' + esc(c.text) + '">' +
+                '<span class="aqw-cmd-idx">' + padCmdIdx(c.index, total) + '</span>' +
+                '<span class="aqw-cmd-txt">' + esc(c.text) + '</span>' +
+                '</div>';
+        }).join('');
+        lastHighlightedIdx = -1;
+        highlightRunningCommand();
+    }
+
+    function highlightRunningCommand() {
+        var listEl = el('cmds-list');
+        var pill = el('cmds-active-pill');
+        if (!listEl || !currentCommandsList.length) {
+            if (pill) { pill.style.display = 'none'; }
+            return;
+        }
+        var a = current() || {};
+        var user = (a.username || '').trim();
+        var s = runningNames[user] ? runningStatus[user] : null;
+        var activeIdx = (s && s.is_sequential && typeof s.cmd_index === 'number') ? s.cmd_index : -1;
+
+        if (activeIdx < 0 || activeIdx >= currentCommandsList.length) {
+            if (pill) { pill.style.display = 'none'; }
+        } else if (pill) {
+            pill.style.display = '';
+            pill.textContent = padCmdIdx(activeIdx, currentCommandsList.length);
+        }
+
+        if (activeIdx === lastHighlightedIdx) return;
+        var prev = listEl.querySelector('.aqw-cmd-row.active');
+        if (prev) { prev.classList.remove('active'); }
+        if (activeIdx >= 0) {
+            var row = listEl.querySelector('.aqw-cmd-row[data-idx="' + activeIdx + '"]');
+            if (row) {
+                row.classList.add('active');
+                try { row.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) { row.scrollIntoView(false); }
+            }
+        }
+        lastHighlightedIdx = activeIdx;
+    }
+
+    function refreshScriptCommands() {
+        var a = current() || {};
+        var path = (a.bot_path || '').trim();
+        var key = path + '|' + (a.bot_external ? '1' : '0') + '|' + (a.bot_parent_dir || '');
+        if (!path || !api() || !api().get_script_commands) {
+            currentCommandsKey = '';
+            currentCommandsList = [];
+            renderCommandsList();
+            return;
+        }
+        if (key === currentCommandsKey && currentCommandsList.length) {
+            highlightRunningCommand();
+            return;
+        }
+        currentCommandsKey = key;
+        api().get_script_commands(path, !!a.bot_external, a.bot_parent_dir || '').then(function (res) {
+            if (currentCommandsKey !== key) return;
+            currentCommandsList = (res && res.is_sequential && Array.isArray(res.commands)) ? res.commands : [];
+            renderCommandsList();
+        }).catch(function () {
+            currentCommandsList = [];
+            renderCommandsList();
+        });
+    }
 
     function setStatuses(statuses) {
         runningNames = {};
@@ -285,6 +396,7 @@
         renderTabs();
         el('editor-title').textContent = tabLabel(active);
         renderEditorStatus();
+        highlightRunningCommand();
     }
 
     // ---- log (per tab) ---------------------------------------------
@@ -343,12 +455,20 @@
         el('f-script').addEventListener('change', syncFromEditor);
         el('f-server').addEventListener('input', syncFromEditor);
 
-        attachPlayersDropdown(el('f-player'), function (u, p) {
-            el('f-user').value = u;
-            el('f-pass').value = p;
-            syncFromEditor();
-            renderTabs();
-        });
+        var togglePassBtn = el('btn-toggle-pass');
+        if (togglePassBtn) {
+            togglePassBtn.onclick = function () {
+                var p = el('f-pass');
+                if (!p) return;
+                if (p.type === 'password') {
+                    p.type = 'text';
+                    togglePassBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+                } else {
+                    p.type = 'password';
+                    togglePassBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+                }
+            };
+        }
 
         el('btn-browse').onclick = function () {
             a.select_script().then(function (result) {
@@ -357,6 +477,9 @@
                 el('f-script').dataset.external = result.external ? '1' : '';
                 el('f-script').dataset.parent = result.parent_dir || '';
                 syncFromEditor();
+                refreshScriptCommands();
+            }).catch(function (err) {
+                msg('Browse failed: ' + (err && err.message ? err.message : err), false);
             });
         };
 
@@ -414,6 +537,13 @@
         });
 
         setInterval(function () { a.get_statuses().then(setStatuses); }, 1500);
+        window.addEventListener('resize', syncCmdsPanelHeight);
+        try {
+            var accCard = el('account-card');
+            if (accCard && window.ResizeObserver) {
+                new ResizeObserver(syncCmdsPanelHeight).observe(accCard);
+            }
+        } catch (e) {}
 
         var itemsChk = el('chk-items');
         if (itemsChk) {

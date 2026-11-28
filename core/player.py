@@ -39,8 +39,10 @@ class Player:
         self.INVENTORY: List[ItemInventory] = []
         self.TEMPINVENTORY: List[ItemInventory] = []
         self.BANK: List[ItemInventory] = []
+        self.HOUSE: List[ItemInventory] = []
         self.FACTIONS: list[Faction] = []
         self.CHARID: int = 0
+        self.LEVEL: int = 1
         self.GOLD: int = 0
         self.GOLDFARMED: int = 0
         self.EXPFARMED: int = 0
@@ -310,25 +312,94 @@ class Player:
                 return item
         return None
 
-    def isInBank(self, itemName: str, qty: int = 1, operator: str = ">="):
-        inv = self.BANK
-        invItemQty = 0
+    def get_item_house(self, itemName: str) -> Optional[ItemInventory]:
+        target = normalize(itemName)
+        for item in self.HOUSE:
+            if item.item_name == target:
+                return item
+        return None
+
+    def get_item_house_by_id(self, itemId) -> Optional[ItemInventory]:
+        for item in self.HOUSE:
+            if item.item_id == str(itemId):
+                return item
+        return None
+
+    @staticmethod
+    def _parse_qty(qty) -> int:
+        if qty is None or str(qty).strip() == "*" or str(qty).strip() == "":
+            return 1
+        try:
+            return int(str(qty).strip())
+        except ValueError:
+            return 1
+
+    def _find_item_qty(self, inv: List[ItemInventory], itemKey: str) -> int:
+        key_str = str(itemKey or "").strip()
+        if key_str.isdigit():
+            for item in inv:
+                if str(item.item_id) == key_str:
+                    return item.qty
+        target = normalize(key_str)
         for item in inv:
-            if item.item_name == normalize(itemName):
-                invItemQty = item.qty
-                break
-        return [checkOperator(invItemQty, qty, operator), invItemQty]
+            if normalize(item.item_name) == target:
+                return item.qty
+        return 0
+
+    def isInBank(self, itemName: str, qty: int = 1, operator: str = ">="):
+        target_qty = self._parse_qty(qty)
+        invItemQty = self._find_item_qty(self.BANK, itemName)
+        return [checkOperator(invItemQty, target_qty, operator), invItemQty]
+
+    def isInHouse(self, itemName: str, qty: int = 1, operator: str = ">="):
+        target_qty = self._parse_qty(qty)
+        invItemQty = self._find_item_qty(self.HOUSE, itemName)
+        return [checkOperator(invItemQty, target_qty, operator), invItemQty]
     
     def isInInventory(self, itemName: str, qty: int = 1, operator: str = ">=", isTemp: bool = False):
-        inv = self.INVENTORY
-        invItemQty = 0
-        if isTemp:
-            inv = self.TEMPINVENTORY
-        for item in inv:
-            if normalize(item.item_name) == normalize(itemName):
-                invItemQty = item.qty
-                break
-        return [checkOperator(invItemQty, qty, operator), invItemQty]
+        inv = self.TEMPINVENTORY if isTemp else self.INVENTORY
+        target_qty = self._parse_qty(qty)
+        invItemQty = self._find_item_qty(inv, itemName)
+        return [checkOperator(invItemQty, target_qty, operator), invItemQty]
+
+    def isMaxInInventory(self, itemName: str) -> bool:
+        key_str = str(itemName or "").strip()
+        item = (
+            self.get_item_inventory_by_id(key_str)
+            if key_str.isdigit()
+            else self.get_item_inventory(key_str)
+        )
+        if not item:
+            return False
+        if item.stackable <= 0:
+            return False
+        return item.qty >= item.stackable
+
+    def has_target(self) -> bool:
+        tgt = self.last_target
+        return tgt is not None and bool(tgt.is_alive) and int(tgt.current_hp) > 0
+
+    def get_target_hp(self) -> int:
+        if not self.has_target():
+            return 0
+        return int(self.last_target.current_hp)
+
+    def get_target_hp_percentage(self) -> int:
+        if not self.has_target() or self.last_target.max_hp <= 0:
+            return 0
+        return round((self.last_target.current_hp / self.last_target.max_hp) * 100)
+
+    def cancel_target(self) -> None:
+        self.last_target = None
+
+    def get_aura_val(self, is_self: bool, aura_name: str) -> int:
+        if is_self:
+            aura = self.getAura(aura_name)
+            return aura.get_val() if aura else 0
+        if self.last_target is not None:
+            aura = self.last_target.getAura(aura_name)
+            return aura.get_val() if aura else 0
+        return 0
     
     def getPlayerPositionXY(self) -> list[int]:
         return [self.X, self.Y]

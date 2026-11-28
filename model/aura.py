@@ -29,6 +29,12 @@ class Aura:
         """Check if the aura is expired."""
         return datetime.now() >= self.expires_at
     
+    def remaining_ms(self) -> int:
+        """Return remaining duration in milliseconds, or 0 if expired."""
+        if self.is_expired():
+            return 0
+        return max(0, int((self.expires_at - datetime.now()).total_seconds() * 1000))
+
     def get_val(self) -> int:
         return self.aura_val
     

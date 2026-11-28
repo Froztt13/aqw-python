@@ -3,6 +3,7 @@ from core.command import Command
 from core.player import Player
 from core.utils import normalize
 import json
+import re
 import zlib
 import base64
 import time
@@ -122,6 +123,50 @@ class Bot:
         self.one_time_questid: list[int] = [] # one-time story quests already completed
 
         self.player_in_area: list[PlayerArea] = []
+        self.strMapName: str = ""
+        self.areaName: str = ""
+        self.monsters: list[Monster] = []
+
+        # Grimoire / Grimlite-Li runtime state
+        self.temp_vars: dict[str, str] = {}
+        self.temp_ints: dict[str, int] = {}
+        self.items_list: list[str] = []
+        self.enable_pickup: bool = True
+        self.enable_rejection: bool = False
+        self.provoke_monsters: bool = False
+        self.skip_attack: bool = False
+        self.exit_combat_before_rest: bool = True
+        self.exit_combat_before_quest: bool = True
+        self.rest_hp: int = 60
+        self.rest_mp: int = 60
+        self.restart_upon_death: bool = False
+        self.bank_on_stop: bool = False
+        self.walk_speed: int = 8
+        self.gbot_skills: list[dict] = []
+        self.active_skill_set: Optional[str] = None
+        self.gbot_skill_index: int = 0
+        self.wait_for_skill: bool = False
+        self.wait_for_all_skills: bool = False
+        self.skill_delay: int = 500
+        self.last_animation_msg: str = ""
+        self.last_aura_msgs: list[str] = []
+        self.anti_counter_active: bool = False
+        self.config_stack: list[dict] = []
+        self.background_spammers: dict[str, asyncio.Task] = {}
+        self.packet_spammer_items: list[str] = []
+        self.packet_spammer_delay: int = 500
+        self.packet_spammer_task: Optional[asyncio.Task] = None
+        self.taunt_cycle_task: Optional[asyncio.Task] = None
+        self.move_cell_task: Optional[asyncio.Task] = None
+        self.gbot_quests: list[dict] = []
+        self.quest_infos: dict[int, dict] = {}
+        self.custom_name: Optional[str] = None
+        self.custom_guild: Optional[str] = None
+        self.fps: int = 60
+        self.special_handler_zone: Optional[str] = None
+        self.special_handler_enabled: bool = False
+        self.is_gbot_paused: bool = False
+        self._last_provoke_ts: float = 0.0
 
         self.bot_main = None
         self.command = Command(self, init_handler=True)
@@ -146,6 +191,33 @@ class Bot:
         self.username = username
         self.password = password
         self.server = server
+
+    def is_var(self, value) -> bool:
+        """Return True if value contains a Grimoire `[var]` reference."""
+        return bool(re.search(r"\[([^\]]*)\]", str(value or "")))
+
+    def get_var(self, value) -> str:
+        """Strip square brackets around a Grimoire variable reference."""
+        return re.sub(r"[\[\]']+", "", str(value or ""))
+
+    def resolve_vars(self, value) -> str:
+        """Resolve all `[var]` placeholders using `temp_vars` or `temp_ints`."""
+        text = "" if value is None else str(value)
+        def _repl(match: re.Match) -> str:
+            key = match.group(1)
+            if key in self.temp_vars:
+                return str(self.temp_vars[key])
+            if key in self.temp_ints:
+                return str(self.temp_ints[key])
+            return match.group(0)
+        return re.sub(r"\[([^\]]+)\]", _repl, text)
+
+    def load_gbot(self, source):
+        """Load a Grimlite-Li `.gbot` file path or parsed dict into this Bot."""
+        from gbot.loader import apply_gbot_to_bot, parse_gbot
+        config = parse_gbot(source)
+        apply_gbot_to_bot(self, config)
+        return config
         
     async def start_bot(self, botMain: Optional[Callable[[Command], Awaitable[None]]] = None):
         self.login(self.username, self.password, self.server)
@@ -204,10 +276,23 @@ class Bot:
     def run_aggro_hadler_task(self):
         asyncio.create_task(aggro_handler_task(self))
     
+    def _cancel_aux_tasks(self):
+        """Cancel Grimoire background spammers, taunt cycle, and cell-jump tasks."""
+        for task in list(self.background_spammers.values()):
+            if task and not task.done():
+                task.cancel()
+        self.background_spammers.clear()
+        for attr in ("packet_spammer_task", "taunt_cycle_task", "move_cell_task"):
+            task = getattr(self, attr, None)
+            if task and not task.done():
+                task.cancel()
+            setattr(self, attr, None)
+
     def stop_bot(self, user_triggered=False):
         print(f"[{datetime.now().strftime('%H:%M:%S')}] Stopping bot...")
         if user_triggered:
             self.auto_relogin = False
+        self._cancel_aux_tasks()
         if self.client_socket:
             try:
                 self.client_socket.close()
@@ -274,21 +359,10 @@ class Bot:
             return
         
         print("Running bot commands...")
+        reader_task = asyncio.create_task(self.read_server_in_background())
 
         while self.is_client_connected:
             try:
-                messages = self.read_batch(self.client_socket)
-                
-                # Handle Server Request-Response
-                if messages:
-                    for msg in messages:
-                        try:
-                            if msg.startswith("Z"):
-                                msg = self.decompress_message(msg)
-                            await self.handle_server_response(msg)
-                        except Exception as e:
-                            print(f"Handle Response Error: {e}")
-                
                 # Auto Quest Task
                 if self.registered_auto_quest_ids and not self.is_register_quest_task_running:
                     self.run_register_quest_task()
@@ -299,12 +373,35 @@ class Bot:
                     self.write_message(f"%xt%zm%resPlayerTimed%{self.areaId}%{self.username_id}%")
                     self.jump_cell(self.player.CELL, self.player.PAD)
                     self.player.ISDEAD = False
+                    self.player.IS_IN_COMBAT = False
+                    self.player.CURRENT_HP = self.player.MAX_HP
                     self.player.MANA = 100
+                    self.player.removeAllAuras()
+                    if self.restart_upon_death:
+                        self.index = 0
                     await asyncio.sleep(0.5)
                     continue
 
+                # Provoke monsters in current cell if enabled
+                if self.provoke_monsters and self.is_char_load_complete and not self.is_joining_map:
+                    now_ts = time.time()
+                    if now_ts - self._last_provoke_ts >= (self.aggro_delay_ms / 1000):
+                        self._last_provoke_ts = now_ts
+                        cell_l = str(self.player.CELL or "").lower()
+                        alive_ids = [
+                            str(m.mon_map_id)
+                            for m in self.monsters
+                            if m.is_alive and m.current_hp > 0 and str(m.frame or "").lower() == cell_l
+                        ]
+                        if alive_ids:
+                            self.write_message(f"%xt%zm%aggroMon%{self.areaId}%{'%'.join(alive_ids)}%")
+
                 # Command Execution Logic
                 if self.is_char_load_complete and not self.is_joining_map:
+                    if self.is_gbot_paused:
+                        await asyncio.sleep(0.1)
+                        continue
+
                     if self.follow_player and self.followed_player_cell != self.player.CELL:
                         await self.goto_player(self.follow_player)
                         await asyncio.sleep(1)
@@ -317,19 +414,25 @@ class Bot:
                         cmd = self.cmds[self.index]
                         await self.handle_command(cmd)
                         self.index += 1
+                        if self.index < 0:
+                            self.index = 0
 
-                await asyncio.sleep(max(0.1, self.wait_ms / 1000))
+                await asyncio.sleep(max(0.05, self.wait_ms / 1000))
                 self.wait_ms = 0
                 
             except BlockingIOError:
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(0.05)
             except (ConnectionResetError, BrokenPipeError):
                 print("Server closed the connection.")
                 self.is_client_connected = False
                 break
             except Exception as e:
                 print(f"Loop Error: {e}")
-                
+
+        if reader_task and not reader_task.done():
+            reader_task.cancel()
+            await asyncio.gather(reader_task, return_exceptions=True)
+
         print('BOT STOPPED\n')
         if self.auto_relogin:
             await self.relogin_and_restart()
@@ -420,9 +523,12 @@ class Bot:
                     for i in data["a"]:
                         username = i["data"]["strUsername"]
                         access_level = int(i["data"]["intAccessLevel"])
-                        if username.lower() == self.username.lower() and self.player.CHARID == 0:
-                            self.player.CHARID = i["data"]["CharID"]
+                        if username.lower() == self.username.lower():
+                            if self.player.CHARID == 0:
+                                self.player.CHARID = i["data"]["CharID"]
                             self.player.GOLD = int(i["data"]["intGold"])
+                            if "intLevel" in i["data"]:
+                                self.player.LEVEL = int(i["data"]["intLevel"])
                         self.check_user_access_level(username, access_level)
                     if not self.player.BANK:
                         # print("Load bank and inventory...")
@@ -434,12 +540,17 @@ class Bot:
                 username = data["data"]["strUsername"]
                 access_level = int(data["data"]["intAccessLevel"])
                 self.check_user_access_level(username, access_level)
+            elif cmd == "levelUp":
+                if "intLevel" in data:
+                    self.player.LEVEL = int(data["intLevel"])
             elif cmd == "equipItem":
                 pass
             elif cmd == "loadInventoryBig":
                 self.is_char_load_complete = True
                 for item in data["items"]:
                     self.player.INVENTORY.append(ItemInventory(item))
+                for h_item in data.get("hitems", []):
+                    self.player.HOUSE.append(ItemInventory(h_item))
                 for faction in data.get("factions", []):
                     self.player.addFaction(Faction(faction))
 
@@ -508,7 +619,12 @@ class Bot:
                 sara = data.get("sara")
                 if anims:
                     for anim in anims:
-                        if anim["cInf"] == f"p:{self.username_id}":
+                        anim_msg = anim.get("msg")
+                        if anim_msg:
+                            self.last_animation_msg = str(anim_msg).lower()
+                            if "prepares a counter attack" in self.last_animation_msg:
+                                self.anti_counter_active = True
+                        if anim.get("cInf") == f"p:{self.username_id}":
                             animStr: str = anim.get("animStr")
                             strl: str = anim.get("strl", "")
                             
@@ -533,8 +649,20 @@ class Bot:
                 # update auras
                 if a:
                     for action in a:
-                        tInf = action.get('tInf')
-                        action_cmd = action.get('cmd')
+                        tInf = action.get('tInf', '')
+                        action_cmd = action.get('cmd', '')
+
+                        if 'aura+' in action_cmd:
+                            for aura_obj in action.get('auras', []):
+                                nam = str(aura_obj.get('nam', '')).lower()
+                                if nam:
+                                    self.last_aura_msgs.append(nam)
+                                    if len(self.last_aura_msgs) > 50:
+                                        self.last_aura_msgs.pop(0)
+                        elif 'aura-' in action_cmd:
+                            removed_name = str(action.get('aura', {}).get('nam', ''))
+                            if removed_name == "Counter Attack":
+                                self.anti_counter_active = False
 
                         # update aura for monster
                         if tInf.startswith('m'):
@@ -547,7 +675,7 @@ class Bot:
                                         mon.removeAura(removed_aura) 
                         
                         # update aura for player
-                        if self.username_id in tInf:
+                        if self.username_id and self.username_id in tInf:
                             if 'aura+' in action_cmd:
                                 self.player.addAura(action.get('auras', []))
                             elif 'aura' in action_cmd:
@@ -615,8 +743,20 @@ class Bot:
                     if self.isScriptable:
                         self.run_death_hanlder_task()
             elif cmd == "getQuests":
-                for quest_id, quest_data in data.get("quests").items():
-                    self.loaded_quest_datas.append(quest_data)
+                for quest_id, quest_data in (data.get("quests") or {}).items():
+                    try:
+                        qid_int = int(quest_id)
+                        self.quest_infos[qid_int] = quest_data
+                    except (TypeError, ValueError):
+                        pass
+                    existing_idx = next(
+                        (idx for idx, q in enumerate(self.loaded_quest_datas) if str(q.get("QuestID")) == str(quest_data.get("QuestID"))),
+                        None
+                    )
+                    if existing_idx is not None:
+                        self.loaded_quest_datas[existing_idx] = quest_data
+                    else:
+                        self.loaded_quest_datas.append(quest_data)
             elif cmd == "loadShop":
                 shop = Shop(data["shopinfo"])
                 # Opening a forge shop teaches the enhancement registry every
@@ -716,7 +856,7 @@ class Bot:
                         if len(self.dropped_items) > 50:
                             self.dropped_items.pop()
 
-                    if is_whitelisted:
+                    if is_whitelisted and self.enable_pickup:
                         print(f"get drop {itemDrop.item_name}")
                         self.get_drop(self.username_id, itemDrop.item_id)
                         self.player.INVENTORY.append(itemDrop)
@@ -877,7 +1017,9 @@ class Bot:
                 cell = None
                 pad = None
                 for m in movement.split(','):
-                    key, value = m.split(':')
+                    if ':' not in m:
+                        continue
+                    key, value = m.split(':', 1)
                     if key == "strFrame":
                         cell = value
                     elif key == "strPad":
@@ -941,11 +1083,13 @@ class Bot:
                 print(f"Critical error encountered: {e}")
                 self.run = False  # Stop the bot
             except Exception as e:
+                if not self.is_client_connected:
+                    break
                 print(f"Unexpected error in testasync: {e}")
                 tb_str = ''.join(traceback.format_exception(type(e), e, e.__traceback__))
                 print(tb_str)
                 if self.is_client_connected == False and self.auto_relogin == False:
-                    raise Exception("Connection closed by the server.")
+                    break
         if self.client_socket:
             self.client_socket.close()
     

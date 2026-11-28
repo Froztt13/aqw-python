@@ -1,5 +1,6 @@
 import asyncio
 import json
+import random
 import time
 from datetime import datetime
 from functools import wraps
@@ -863,46 +864,108 @@ class Command:
 
         Args:
             item_name (str): Name of the item to sell.
-            qty (int): Quantity to sell in a single transaction.
-
+            qty (int): Quantity to sell (0 = sell all, negative = sell until abs(qty) left).
         """
         # %xt%zm%sellItem%374121%87406%1%950679343%
         item = self.bot.player.get_item_inventory(item_name)
-        if item:
-            self.bot.debug(f"Selling {qty}x {item_name}...")
-            self.bot.write_message(f"%xt%zm%sellItem%{self.bot.areaId}%{item.item_id}%{qty}%{item.char_item_id}%")
-            await self.sleep(500)
+        if not item:
+            return
+        sell_qty = int(qty)
+        if sell_qty == 0:
+            sell_qty = item.qty
+        elif sell_qty < 0:
+            sell_qty = item.qty - abs(sell_qty)
+            if sell_qty <= 0:
+                return
+        self.bot.debug(f"Selling {sell_qty}x {item_name}...")
+        self.bot.write_message(f"%xt%zm%sellItem%{self.bot.areaId}%{item.item_id}%{sell_qty}%{item.char_item_id}%")
+        await self.sleep(500)
 
     @check_alive
-    async def buy_item(self, shop_id: int, item_name: str, qty: int = 1) -> None:
+    async def buy_item(self, shop_id: int, item_name: str, qty: int = 1,
+                       by_id: bool = False, item_id: int = 0, shop_item_id: int = 0) -> None:
         """Buy an item, loading the shop if it is not cached.
 
         Args:
             shop_id (int): Identifier of the shop containing the item.
             item_name (str): Name of the item to purchase.
             qty (int): Quantity to purchase in a single request.
-
-        Returns:
-            None: Sends the buy packet once the shop data is available.
+            by_id (bool): Purchase using explicit ``item_id`` and ``shop_item_id``.
+            item_id (int): Item ID when ``by_id`` is True.
+            shop_item_id (int): ShopItemID when ``by_id`` is True.
         """
+        if by_id and item_id and shop_item_id:
+            buy_qty = qty if qty > 0 else 1
+            packet = f"%xt%zm%buyItem%{self.bot.areaId}%{item_id}%{shop_id}%{shop_item_id}%{buy_qty}%"
+            self.bot.write_message(packet)
+            await asyncio.sleep(1)
+            return
+
         print(f"buying {qty} {item_name}")
-        shop: Optional[Shop] = None
-        for loaded_shop in self.bot.loaded_shop_datas:
-            if str(loaded_shop.shop_id) == str(shop_id):
-                shop = loaded_shop
-                break
+        shop = self.get_loaded_shop(shop_id)
+        if not shop:
+            await self.ensure_load_shop(shop_id)
+            shop = self.get_loaded_shop(shop_id)
         if shop:
             for shop_item in shop.items:
-                if shop_item.item_name.lower() == item_name.lower():
-                    packet = f"%xt%zm%buyItem%{self.bot.areaId}%{shop_item.item_id}%{shop.shop_id}%{shop_item.shop_item_id}%{qty}%"
+                if normalize(shop_item.item_name) == normalize(item_name):
+                    buy_qty = qty if qty > 0 else 1
+                    packet = f"%xt%zm%buyItem%{self.bot.areaId}%{shop_item.item_id}%{shop.shop_id}%{shop_item.shop_item_id}%{buy_qty}%"
                     self.bot.write_message(packet)
                     await asyncio.sleep(1)
                     break
-        else:
-            packet = f"%xt%zm%loadShop%{self.bot.areaId}%{shop_id}%"
+
+    @check_alive
+    async def buy_fast(self, item_name: str, qty: int = 1) -> None:
+        """Buy an item from the most recently loaded matching shop."""
+        target = normalize(item_name)
+        for shop in reversed(self.bot.loaded_shop_datas):
+            for shop_item in shop.items:
+                if normalize(shop_item.item_name) == target:
+                    buy_qty = qty if qty > 0 else 1
+                    packet = f"%xt%zm%buyItem%{self.bot.areaId}%{shop_item.item_id}%{shop.shop_id}%{shop_item.shop_item_id}%{buy_qty}%"
+                    self.bot.write_message(packet)
+                    await asyncio.sleep(1)
+                    return
+
+    @check_alive
+    async def bank_swap(self, bank_item_name: str, inv_item_name: str) -> None:
+        """Swap an inventory item with a bank item."""
+        await self.leave_combat()
+        bank_item = self.bot.player.get_item_bank(bank_item_name)
+        inv_item = self.bot.player.get_item_inventory(inv_item_name)
+        if bank_item and inv_item:
+            packet = (
+                f"%xt%zm%bankSwapInv%{self.bot.areaId}%"
+                f"{inv_item.item_id}%{inv_item.char_item_id}%"
+                f"{bank_item.item_id}%{bank_item.char_item_id}%"
+            )
             self.bot.write_message(packet)
+            self.bot.player.INVENTORY.remove(inv_item)
+            self.bot.player.BANK.remove(bank_item)
+            self.bot.player.INVENTORY.append(bank_item)
+            self.bot.player.BANK.append(inv_item)
             await asyncio.sleep(1)
-            # await self.buy_item(shop_id, item_name, qty)
+
+    @check_alive
+    async def get_drop_by_name(self, item_name: str) -> bool:
+        """Pick up a dropped item by name from ``bot.dropped_items``."""
+        target = normalize(item_name)
+        for drop in getattr(self.bot, "dropped_items", []):
+            if normalize(drop.get("item_name", "")) == target:
+                self.bot.get_drop(self.bot.username_id, drop["item_id"])
+                drop["picked_up"] = True
+                await asyncio.sleep(0.5)
+                return True
+        return False
+
+    def is_item_dropped(self, item_name: str) -> bool:
+        """Return True when ``item_name`` is currently in the pending drop stack."""
+        target = normalize(item_name)
+        for drop in getattr(self.bot, "dropped_items", []):
+            if normalize(drop.get("item_name", "")) == target and not drop.get("picked_up", False):
+                return True
+        return False
 
     @check_alive
     async def ensure_load_shop(self, shop_id: int) -> None:
@@ -988,7 +1051,7 @@ class Command:
         """Join a map instance, picking the appropriate room.
 
         Args:
-            mapName (str): Map identifier to join.
+            mapName (str): Map identifier to join (supports ``map-room`` syntax).
             roomNumber (int | None): Specific room number to target when provided.
             safeLeave (bool): Leave combat before transferring maps.
 
@@ -996,17 +1059,29 @@ class Command:
             None: Records join state and sends the transfer packet.
         """
         self.stop_aggro()
-        if self.bot.strMapName.lower() == mapName.lower():
+        base_map = mapName
+        parsed_room = roomNumber
+        if "-" in mapName:
+            parts = mapName.split("-", 1)
+            base_map = parts[0]
+            room_part = parts[1].strip()
+            if parsed_room is None and room_part:
+                if room_part.isdigit():
+                    parsed_room = int(room_part)
+                else:
+                    parsed_room = random.randint(1000, 99999)
+
+        if self.bot.strMapName.lower() == base_map.lower():
             return
         self.bot.is_joining_map = True
         await self.leave_combat(safeLeave)
 
-        if roomNumber != None:
-            msg = f"%xt%zm%cmd%1%tfer%{self.bot.player.USER}%{mapName}-{roomNumber}%"
-        elif self.bot.roomNumber != None:
-            msg = f"%xt%zm%cmd%1%tfer%{self.bot.player.USER}%{mapName}-{self.bot.roomNumber}%"
+        if parsed_room is not None:
+            msg = f"%xt%zm%cmd%1%tfer%{self.bot.player.USER}%{base_map}-{parsed_room}%"
+        elif self.bot.roomNumber is not None:
+            msg = f"%xt%zm%cmd%1%tfer%{self.bot.player.USER}%{base_map}-{self.bot.roomNumber}%"
         else:
-            msg = f"%xt%zm%cmd%1%tfer%{self.bot.player.USER}%{mapName}%"
+            msg = f"%xt%zm%cmd%1%tfer%{self.bot.player.USER}%{base_map}%"
         self.bot.write_message(msg)
 
     def is_not_in_map(self, mapName: str) -> bool:
@@ -1656,9 +1731,250 @@ class Command:
         """Send a zone chat message through the server packet API."""
         await self.send_packet(f"%xt%zm%message%{self.bot.areaId}%{message}%zone%")
 
-    async def rest(self) -> None:
-        """Request the rest action."""
-        await self.send_packet(f"%xt%zm%restRequest%1%%")
+    async def rest(self, full: bool = False) -> None:
+        """Request the rest action, optionally waiting until full HP/MP."""
+        if getattr(self.bot, "exit_combat_before_rest", True) and self.bot.player.IS_IN_COMBAT:
+            await self.bot.ensure_leave_from_combat(sleep_ms=1250, always=True)
+        await self.send_packet("%xt%zm%restRequest%1%%")
+        if full:
+            deadline = time.time() + 15.0
+            while self.is_still_connected() and time.time() < deadline:
+                if (self.bot.player.CURRENT_HP >= self.bot.player.MAX_HP
+                        and self.bot.player.MANA >= self.bot.player.MAX_MP):
+                    break
+                await asyncio.sleep(0.3)
+
+    async def cancel_target(self, leave_combat: bool = False) -> None:
+        """Cancel current target and optionally leave combat."""
+        self.bot.player.cancel_target()
+        if leave_combat:
+            self.bot.jump_cell(self.bot.player.CELL, self.bot.player.PAD)
+            await asyncio.sleep(0.5)
+
+    def is_monster_available(self, monster: str = "*") -> bool:
+        """Return True if a matching live monster is present in the current cell."""
+        return self.is_monster_alive(monster or "*")
+
+    def get_visible_monsters_count(self) -> int:
+        """Return count of live monsters in the current cell."""
+        player_cell = str(self.bot.player.CELL or "").lower()
+        return sum(
+            1 for m in self.bot.monsters
+            if m.is_alive and m.current_hp > 0 and str(m.frame or "").lower() == player_cell
+        )
+
+    def get_players_in_cell_count(self, cell: Optional[str] = None) -> int:
+        """Return count of players in ``cell`` (defaults to current player cell)."""
+        target_cell = str(cell if cell is not None else self.bot.player.CELL or "").lower()
+        count = 0
+        for p in self.bot.player_in_area:
+            if str(p.str_frame or "").lower() == target_cell:
+                count += 1
+        if str(self.bot.player.CELL or "").lower() == target_cell:
+            # avoid double counting if self is in player_in_area
+            self_name = self.bot.player.USER.lower()
+            if not any(p.str_username.lower() == self_name and str(p.str_frame or "").lower() == target_cell for p in self.bot.player_in_area):
+                count += 1
+        return count
+
+    def get_monster_cells(self, monster: str = "*") -> List[str]:
+        """Return cells containing matching monsters ordered by count descending."""
+        target = (monster or "*").strip().lower()
+        counts: dict[str, int] = {}
+        for m in self.bot.monsters:
+            if not m.frame:
+                continue
+            matched = False
+            if target == "*":
+                matched = True
+            elif target.startswith("id.") and target.split(".", 1)[1] == str(m.mon_map_id):
+                matched = True
+            elif target in (m.mon_name or "").lower():
+                matched = True
+            if matched:
+                counts[m.frame] = counts.get(m.frame, 0) + 1
+        return sorted(counts.keys(), key=lambda c: counts[c], reverse=True)
+
+    def is_quest_available(self, quest_id: int) -> bool:
+        """Check whether a quest appears available (not locked or completed one-time)."""
+        if quest_id in getattr(self.bot, "one_time_questid", []):
+            return False
+        if quest_id in getattr(self.bot, "missing_quest_progress_questid", []):
+            return False
+        return True
+
+    def get_gbot_skill_entries(self) -> List[dict]:
+        """Return active `.gbot` skill entries honoring `bot.active_skill_set`."""
+        skills = getattr(self.bot, "gbot_skills", []) or []
+        if not skills:
+            return []
+        active_set = getattr(self.bot, "active_skill_set", None)
+        if active_set:
+            label_tag = f"[{active_set.upper()}]"
+            start_idx = None
+            for idx, s in enumerate(skills):
+                if s.get("is_label") and str(s.get("text", "")).upper() == label_tag:
+                    start_idx = idx + 1
+                    break
+            if start_idx is not None:
+                selected = []
+                for s in skills[start_idx:]:
+                    if s.get("is_label"):
+                        break
+                    selected.append(s)
+                if selected:
+                    return selected
+        return [s for s in skills if not s.get("is_label")]
+
+    def _is_gbot_skill_safe(self, skill_entry: dict) -> bool:
+        """Evaluate Grimoire SafeValue/SType threshold on a `.gbot` skill entry."""
+        if not skill_entry.get("is_safe"):
+            return True
+        safe_val = skill_entry.get("safe_value")
+        if safe_val is None:
+            return True
+        try:
+            threshold = float(safe_val)
+        except (TypeError, ValueError):
+            return True
+        is_mp = bool(skill_entry.get("safe_mp", False))
+        if is_mp:
+            current_pct = (self.bot.player.MANA / max(1, self.bot.player.MAX_MP)) * 100
+        else:
+            current_pct = (self.bot.player.CURRENT_HP / max(1, self.bot.player.MAX_HP)) * 100
+        if skill_entry.get("safe_less_than", False):
+            return current_pct <= threshold
+        return current_pct >= threshold
+
+    def get_effective_skill_list(self) -> List[int]:
+        """Return skill slot indices from `.gbot` skills (safe-checked) or default rotation."""
+        entries = self.get_gbot_skill_entries()
+        if not entries:
+            return [0, 1, 2, 0, 3, 4]
+        slots: List[int] = []
+        for entry in entries:
+            if self._is_gbot_skill_safe(entry):
+                idx = int(entry["index"])
+                if idx not in slots:
+                    slots.append(idx)
+        if 0 not in slots:
+            slots.append(0)
+        return slots or [0, 1, 2, 0, 3, 4]
+
+    @check_alive
+    async def hunt_attack_tick(
+        self,
+        target_monsters: str = "*",
+        hunt: bool = False,
+        skill_list: Optional[List[int]] = None,
+    ) -> bool:
+        """Execute one combat tick using the `templates/hunt.py` attack engine."""
+        if getattr(self.bot, "skip_attack", False):
+            await self.cancel_target()
+            return False
+        slots = skill_list if skill_list is not None else self.get_effective_skill_list()
+        player_class = self.get_equipped_class()
+        class_name = player_class.item_name if player_class else ""
+        if "chrono shadow" in class_name.lower():
+            idx = getattr(self.bot, "gbot_skill_index", 0) % len(slots)
+            self.bot.gbot_skill_index = (idx + 1) % len(slots)
+            await self.wait_use_skill(slots[idx], target_monsters)
+            await self.sleep(100)
+            return True
+        return await self.use_next_skill(slots, target_monsters, hunt)
+
+    def resolve_priority_monster(self, monster: str = "*", kill_priority: str = "") -> str:
+        """Pick boss minion / priority target when alive in the current cell."""
+        resolved = self.bot.resolve_vars(monster or "*")
+        boss_minion_map = {
+            "escherion": "Staff of Inversion",
+            "commander gallaeon": "hydra crew",
+            "vath": "Stalagbite",
+            "ultra avatar tyndarius": "Ultra Fire Orb",
+        }
+        minion = boss_minion_map.get(resolved.lower())
+        if minion and self.is_monster_alive(minion):
+            return minion
+        if kill_priority:
+            for p in (x.strip() for x in kill_priority.split(",") if x.strip()):
+                if self.is_monster_alive(p):
+                    return p
+        return resolved
+
+    @check_alive
+    async def attack_monster(self, monster: str = "*", use_skill: bool = False) -> bool:
+        """Attack a monster (`*` or name/id) and optionally cast using hunt attack engine."""
+        if getattr(self.bot, "skip_attack", False):
+            await self.cancel_target()
+            return False
+        target = self.bot.resolve_vars(monster or "*")
+        if use_skill:
+            return await self.hunt_attack_tick(target, hunt=False)
+        if target == "*" and self.bot.player.has_target():
+            return True
+        return await self.use_skill(0, target)
+
+    @check_alive
+    async def kill_monster(
+        self,
+        monster: str = "*",
+        kill_priority: str = "",
+        anti_counter: bool = False,
+        cancel_event: Optional[asyncio.Event] = None,
+        timeout_sec: float = 40.0,
+    ) -> None:
+        """Kill a monster once using the `templates/hunt.py` attack engine."""
+        if getattr(self.bot, "skip_attack", False):
+            await self.cancel_target()
+            return
+
+        resolved_monster = self.bot.resolve_vars(monster or "*")
+        # Wait up to 3s for monster to be alive in cell
+        wait_start = time.time()
+        while self.is_still_connected() and not self.is_monster_alive(resolved_monster):
+            if cancel_event and cancel_event.is_set():
+                return
+            if time.time() - wait_start >= 3.0:
+                break
+            await asyncio.sleep(0.1)
+
+        if not self.is_still_connected() or self.bot.player.ISDEAD:
+            return
+
+        start_time = time.time()
+        engaged = False
+        locked_target = None
+
+        while self.is_still_connected() and not self.bot.player.ISDEAD:
+            if cancel_event and cancel_event.is_set():
+                break
+            if time.time() - start_time >= timeout_sec:
+                break
+
+            if anti_counter and getattr(self.bot, "anti_counter_active", False):
+                self.bot.player.cancel_target()
+                await asyncio.sleep(0.25)
+                continue
+
+            current_target = self.resolve_priority_monster(resolved_monster, kill_priority)
+            if not self.is_monster_alive(current_target):
+                if engaged:
+                    break
+                if not self.is_monster_alive(resolved_monster):
+                    break
+
+            await self.hunt_attack_tick(current_target, hunt=False)
+
+            last_tgt = self.bot.player.getLastTarget()
+            if last_tgt is not None:
+                if not engaged:
+                    engaged = True
+                    locked_target = last_tgt
+                elif locked_target is not None and (not locked_target.is_alive or locked_target.current_hp <= 0):
+                    break
+
+            if engaged and not self.bot.player.has_target():
+                break
 
     @check_alive
     async def sleep(self,  milliseconds: int) -> None:

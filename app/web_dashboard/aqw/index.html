@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/cfg.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
     <script src="/components.js"></script>
+    <script src="/players_dropdown.js"></script>
 </head>
 <body>
     <div class="app-container">
@@ -23,16 +24,27 @@
             </div>
             <div class="header-controls">
                 <span id="msg" class="cfg-msg"></span>
-                <button class="btn btn-secondary" id="btn-add">+ Account</button>
-                <button class="btn btn-success" id="btn-start">START ALL</button>
-                <button class="btn btn-danger" id="btn-stop">STOP ALL</button>
+                <button class="btn btn-secondary" id="btn-add">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" style="margin-right:5px"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    Account
+                </button>
+                <button class="btn btn-success" id="btn-start">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:5px"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                    START ALL
+                </button>
+                <button class="btn btn-danger" id="btn-stop">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:5px"><rect x="6" y="6" width="12" height="12"></rect></svg>
+                    STOP ALL
+                </button>
             </div>
         </header>
 
         <div class="aqw-tabs" id="account-tabs"></div>
 
         <main class="app-body">
-            <div class="slot-card">
+            <div class="aqw-workspace">
+            <div class="aqw-main-col">
+            <div class="slot-card" id="account-card">
                 <div class="slot-header" style="display:flex;justify-content:space-between;align-items:center">
                     <div class="slot-title-group" style="display:flex;align-items:center;gap:10px">
                         <div class="slot-icon-box" style="display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;background:rgba(168,85,247,.15);border:1px solid rgba(168,85,247,.3)">
@@ -50,25 +62,36 @@
                 </div>
                 <div class="slot-body">
                     <div class="slot-grid">
-                        <div class="full"><label>Player</label><select id="f-player"></select></div>
                         <div><label>Username</label><input id="f-user" type="text" autocomplete="off" placeholder="Username"></div>
-                        <div><label>Password</label><div class="password-wrapper"><input id="f-pass" type="password" autocomplete="off" placeholder="Password"></div></div>
+                        <div>
+                            <label>Password</label>
+                            <div class="password-wrapper">
+                                <input id="f-pass" type="password" autocomplete="off" placeholder="Password">
+                                <button type="button" class="btn-toggle-password" id="btn-toggle-pass" title="Show/Hide Password" tabindex="-1">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                                        <circle cx="12" cy="12" r="3"></circle>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
                         <div><label>Server</label><server-select id="f-server" value="Artix"></server-select></div>
-                        <div><label>Room</label><input id="f-room" type="number" value="1"></div>
-                        <div class="full"><label>Script (.py)</label>
-                            <div class="script-selector-row" style="display:flex;gap:8px">
+                        <div><label>Room</label><input id="f-room" type="number" value="1" placeholder="Room Number"></div>
+                        <div class="full">
+                            <label>Script (.py)</label>
+                            <div class="script-selector-row">
                                 <input id="f-script" type="text" readonly placeholder="Browse for a bot script...">
-                                <button class="btn btn-secondary btn-small" id="btn-browse" type="button" style="width:auto">Browse</button>
+                                <button class="btn btn-secondary btn-small" id="btn-browse" type="button">Browse</button>
                             </div>
                         </div>
                         <div><label>Farm class</label><input id="f-farm" type="text" placeholder="e.g. Legion Revenant"></div>
                         <div><label>Solo class</label><input id="f-solo" type="text" placeholder="e.g. Void Highlord"></div>
-                        <div class="full"><label>Whitelist (comma separated)</label><input id="f-whitelist" type="text"></div>
+                        <div class="full"><label>Whitelist (comma separated)</label><input id="f-whitelist" type="text" placeholder="e.g. Dark Crystal Shard, Diamond of Nulgath"></div>
                     </div>
-                    <div class="slot-status" id="editor-status" style="margin-top:10px"><span class="pill">idle</span></div>
-                    <label class="chk-label" style="display:flex;align-items:center;gap:8px;margin-top:10px;cursor:pointer;padding:7px 10px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)">
-                        <input type="checkbox" id="chk-items" style="accent-color:var(--primary-color,#a855f7);cursor:pointer">
-                        <span style="font-size:.8rem;color:#e2e8f0">Show item, bank, temp item</span>
+                    <div class="slot-status" id="editor-status" style="margin-top:12px"><span class="pill">idle</span></div>
+                    <label class="chk-label" style="display:flex;align-items:center;gap:8px;margin-top:12px;cursor:pointer;padding:8px 12px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);width:fit-content">
+                        <input type="checkbox" id="chk-items" style="accent-color:var(--primary-color,#a855f7);width:15px;height:15px;cursor:pointer">
+                        <span style="font-size:.82rem;font-weight:500;color:#e2e8f0">Show item, bank, temp item</span>
                     </label>
                 </div>
             </div>
@@ -86,6 +109,16 @@
                     </div>
                     <div class="items-groups" id="items-groups"><p class="cfg-empty">No items.</p></div>
                 </div>
+            </div>
+            </div>
+
+            <aside class="slot-card aqw-cmds-panel" id="cmds-panel" style="display:none">
+                <div class="slot-header" style="display:flex;justify-content:space-between;align-items:center">
+                    <span style="font-weight:700">Commands <span id="cmds-count" style="font-size:.75rem;color:var(--text-secondary,#94a3b8);font-weight:500"></span></span>
+                    <span class="pill" id="cmds-active-pill" style="display:none">[00]</span>
+                </div>
+                <div class="aqw-cmds-list" id="cmds-list"></div>
+            </aside>
             </div>
         </main>
 
@@ -106,7 +139,6 @@
         </footer>
     </div>
 
-    <script src="/players_dropdown.js"></script>
     <script src="main.js"></script>
 </body>
 </html>

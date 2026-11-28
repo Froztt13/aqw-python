@@ -296,9 +296,29 @@ class BotThread(threading.Thread):
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
         try:
-            bot_class = importlib.import_module(self.bot_path)
-            print(f"Starting bot execution script: {self.bot_path}")
-            self.loop.run_until_complete(self.bot_instance.start_bot(bot_class.main))
+            if str(self.bot_path or "").lower().endswith(".gbot"):
+                self.bot_instance.isScriptable = False
+                self.bot_instance.load_gbot(self.bot_path)
+                print(f"Starting .gbot execution: {self.bot_path}")
+                self.loop.run_until_complete(self.bot_instance.start_bot())
+            else:
+                bot_class = importlib.import_module(self.bot_path)
+                if hasattr(bot_class, "main"):
+                    print(f"Starting bot execution script: {self.bot_path}")
+                    self.loop.run_until_complete(self.bot_instance.start_bot(bot_class.main))
+                elif hasattr(bot_class, "b") and getattr(bot_class.b, "cmds", None):
+                    src_bot = bot_class.b
+                    self.bot_instance.isScriptable = False
+                    self.bot_instance.cmdDelay = getattr(src_bot, "cmdDelay", self.bot_instance.cmdDelay)
+                    for item in getattr(src_bot, "items_drop_whitelist", []) or []:
+                        if item not in self.bot_instance.items_drop_whitelist:
+                            self.bot_instance.items_drop_whitelist.append(item)
+                    self.bot_instance.reset_cmds()
+                    self.bot_instance.add_cmds(list(src_bot.cmds))
+                    print(f"Starting sequential bot_cmds script: {self.bot_path}")
+                    self.loop.run_until_complete(self.bot_instance.start_bot())
+                else:
+                    raise AttributeError(f"Module '{self.bot_path}' has neither main() nor b.cmds")
         except Exception as e:
             print(f"Bot execution stopped or error occurred: {e}")
         finally:
@@ -566,13 +586,31 @@ class UltraBotThread(threading.Thread):
             if self.kind == "speaker":
                 from bot.ultra.core_ultra import UltraSpeaker
                 runner = UltraSpeaker(b.command, self.slot)
+            elif self.kind == "gramiel":
+                from bot.ultra.ultra_gramiel import UltraGrammiel
+                runner = UltraGrammiel(b.command, self.slot)
             else:
                 from bot.ultra.daily import DailyUltra
                 runner = DailyUltra(b.command, self.slot)
             runner.missing_policy = self.missing_policy
 
             async def run_bot(cmd):
-                await runner.run()
+                if self.kind == "gramiel":
+                    if not await runner.ensure_scroll_stock("ultra_gramiel"):
+                        return
+                    await runner.run()
+                    if runner.aborted:
+                        try:
+                            from bot.ultra import party as ultra_party
+                            if ultra_party.enabled():
+                                ultra_party.mark_abort("ultra_gramiel", self.slot, "aborted")
+                        except Exception:
+                            pass
+                        return
+                    await runner.wait_party_complete("ultra_gramiel")
+                    b.stop_bot()
+                else:
+                    await runner.run()
 
             loop.run_until_complete(b.start_bot(run_bot))
         except Exception as e:
@@ -816,6 +854,15 @@ class AqwSoloApi:
         root_dir = get_project_root()
         abs_file_path = os.path.abspath(file_path)
         abs_root_dir = os.path.abspath(root_dir)
+
+        if abs_file_path.lower().endswith(".gbot"):
+            return {
+                "display_name": os.path.basename(abs_file_path),
+                "path": abs_file_path,
+                "abs_path": abs_file_path,
+                "external": True,
+                "parent_dir": os.path.dirname(abs_file_path)
+            }
         
         if abs_file_path.startswith(abs_root_dir):
             rel_path = os.path.relpath(abs_file_path, abs_root_dir)
@@ -843,7 +890,7 @@ class AqwSoloApi:
     def select_script(self):
         if not self._window:
             return None
-        file_types = ('Python files (*.py)', 'All files (*.*)')
+        file_types = ('Bot scripts (*.py;*.gbot)', 'Python files (*.py)', 'Grimoire bots (*.gbot)', 'All files (*.*)')
         result = self._window.create_file_dialog(
             dialog_type=webview.OPEN_DIALOG,
             file_types=file_types
@@ -851,6 +898,66 @@ class AqwSoloApi:
         if result and len(result) > 0:
             return self._resolve_module_path(result[0])
         return None
+
+    @staticmethod
+    def _classify_cmd_kind(c):
+        name = c.__class__.__name__
+        if name in ("JoinMapCmd", "JoinHouseCmd", "TravelCmd", "AcceptQuestCmd", "AddQuestListCmd", "RegisterQuestCmd", "LabelCmd"):
+            return "move"
+        if name in ("JumpCmd", "TurnInQuestCmd", "MoveToCellLoopCmd", "SetSpawnCmd", "EquipItemCmd", "EquipSetCmd", "BuyItemCmd", "BuyFastCmd", "SellItemCmd"):
+            return "action"
+        if name in ("LogoutCmd", "StopBotCmd", "YulgarCmd"):
+            return "danger"
+        if name in ("ToLabelCmd", "RestartBotCmd", "IndexCmd", "ToIndexCmd", "UpIndexCmd", "DownIndexCmd", "LoadBotCmd", "ReturnCmd", "BlankCmd"):
+            return "flow"
+        if "Is" in name or "Not" in name or "Quest" in name or "Target" in name or "Monster" in name or "Player" in name or "Var" in name or "Int" in name or "CanTurnIn" in name or "CannotTurnIn" in name or "SpecialAnims" in name or "DelayedAnims" in name:
+            return "cond"
+        return "default"
+
+    @staticmethod
+    def _cmd_display_text(c):
+        try:
+            txt = c.to_string()
+        except Exception:
+            txt = None
+        if txt:
+            return ansi_escape.sub("", str(txt)).strip()
+        name = c.__class__.__name__
+        if name == "UseSkillCmd":
+            return f"Use Skill {getattr(c, 'index', 0)} [{getattr(c, 'target_monsters', '*')}]"
+        if name in ("ToIndexCmd", "UpIndexCmd", "DownIndexCmd"):
+            return f"{name.replace('Cmd', '')} : {getattr(c, 'value', 0)}"
+        return name
+
+    def get_script_commands(self, bot_path, bot_external=False, bot_parent_dir=""):
+        bot_path = (bot_path or "").strip()
+        if not bot_path:
+            return {"is_sequential": False, "commands": []}
+        try:
+            cmds_list = []
+            if bot_path.lower().endswith(".gbot"):
+                from gbot import parse_gbot
+                cfg = parse_gbot(bot_path)
+                cmds_list = list(cfg.commands)
+            else:
+                if bot_external and bot_parent_dir and bot_parent_dir not in sys.path:
+                    sys.path.insert(0, bot_parent_dir)
+                mod = importlib.import_module(bot_path)
+                if not hasattr(mod, "main") and hasattr(mod, "b") and getattr(mod.b, "cmds", None):
+                    cmds_list = list(mod.b.cmds)
+            if not cmds_list:
+                return {"is_sequential": False, "commands": []}
+            items = [
+                {
+                    "index": idx,
+                    "text": self._cmd_display_text(c),
+                    "kind": self._classify_cmd_kind(c),
+                }
+                for idx, c in enumerate(cmds_list)
+            ]
+            return {"is_sequential": True, "commands": items}
+        except Exception as e:
+            return {"is_sequential": False, "commands": [], "error": str(e)}
 
     def _build_bot_and_thread(self, acc):
         whitelist = acc.get("whitelist", [])
@@ -1001,6 +1108,9 @@ class AqwSoloApi:
                 "cell": p.CELL if p else "-",
                 "pad": p.PAD if p else "-",
                 "cooldowns": cooldowns,
+                "is_sequential": not getattr(b, "isScriptable", True),
+                "cmd_index": getattr(b, "index", 0) if not getattr(b, "isScriptable", True) else -1,
+                "cmd_count": len(getattr(b, "cmds", []) or []) if not getattr(b, "isScriptable", True) else 0,
             }
         except Exception as e:
             return {"running": True, "is_connected": False, "error": str(e)}
@@ -1305,17 +1415,19 @@ class SlaveryApi:
     def get_version(self):
         return "v1.1.0"
 
-    def get_telemetry(self, username):
+    def get_telemetry(self, username=""):
         from datetime import datetime
         now = datetime.now()
-        target_name = str(username).strip()
+        target_name = str(username or "").strip()
         thread = self.active_threads.get(target_name)
         if not thread:
             for u, t in self.active_threads.items():
-                if u.lower() == target_name.lower():
+                if target_name and u.lower() == target_name.lower():
                     thread = t
                     target_name = u
                     break
+        if not thread and not target_name and self.active_threads:
+            target_name, thread = next(iter(self.active_threads.items()))
 
         if not thread or not thread.is_alive() or not thread.bot_instance:
             return {
@@ -2289,8 +2401,10 @@ class UltraApi:
         self.start_time = time.time()
         for i, s_id in enumerate(self.SLOT_IDS, start=1):
             slot = slots[s_id]
+            role_val = slot.get("role") or ""
+            slot_num = int(role_val) if str(role_val).isdigit() else i
             self.active_threads[s_id] = UltraBotThread(
-                slot=i,
+                slot=slot_num,
                 kind=self.kind,
                 username=slot["username"],
                 password=slot["password"],
@@ -2298,7 +2412,7 @@ class UltraApi:
                 room_number=room_number,
                 leader=leader,
                 slaves=slaves,
-                role=(slot.get("role") or "") if self.kind == "speaker" else "",
+                role=role_val if self.kind == "speaker" else "",
                 callback=(lambda name, msg, k=self.kind: self.handle_log(name, msg)),
                 missing_policy=config.get("missing_policy", "stop"),
             )
@@ -2327,9 +2441,46 @@ class UltraApi:
         slots = {}
         for s_id, thread in list(self.active_threads.items()):
             slots[s_id] = self._slot_status(thread)
+        monsters_info = []
+        for s_id, thread in list(self.active_threads.items()):
+            if thread.is_alive() and thread.bot_instance:
+                bot = thread.bot_instance
+                player = bot.player
+                current_cell = str(player.CELL or "").lower() if player else ""
+                map_name = str(getattr(bot, "strMapName", "") or "").lower()
+                if hasattr(bot, "monsters") and bot.monsters:
+                    try:
+                        all_mons = list(bot.monsters)
+                        cell_mons = [
+                            mon for mon in all_mons
+                            if str(mon.frame or "").lower() == current_cell and int(mon.current_hp or 0) > 0
+                        ]
+                        if not cell_mons and map_name and map_name not in ("yulgar", "battleon", "museum"):
+                            cell_mons = [
+                                mon for mon in all_mons
+                                if int(mon.current_hp or 0) > 0
+                            ]
+                        name_counts = {}
+                        for mon in cell_mons:
+                            nm = mon.mon_name or f"id.{mon.mon_map_id}"
+                            name_counts[nm] = name_counts.get(nm, 0) + 1
+                        for mon in cell_mons:
+                            nm = mon.mon_name or f"id.{mon.mon_map_id}"
+                            display_name = f"{nm} (id.{mon.mon_map_id})" if name_counts.get(nm, 0) > 1 else nm
+                            monsters_info.append({
+                                "name": display_name,
+                                "id": mon.mon_map_id,
+                                "hp": int(mon.current_hp or 0),
+                                "max_hp": int(mon.max_hp or 0),
+                            })
+                    except Exception:
+                        pass
+                    if monsters_info:
+                        break
         return {
             "running": any(v.get("running") for v in slots.values()),
             "slots": slots,
+            "monsters": monsters_info,
         }
 
     @staticmethod
@@ -2339,6 +2490,31 @@ class UltraApi:
             return {"running": False, "username": thread.username, "role": thread.role}
         p = b.player
         try:
+            cooldowns = {}
+            now = datetime.now()
+            if p and hasattr(p, "SKILLS"):
+                for i in range(0, 6):
+                    if i < len(p.SKILLS):
+                        skill_data = p.SKILLS[i]
+                        next_use = skill_data.get("nextUse")
+                        if next_use and next_use > now:
+                            cooldowns[i] = round((next_use - now).total_seconds(), 1)
+                        else:
+                            cooldowns[i] = 0.0
+                    else:
+                        cooldowns[i] = 0.0
+            else:
+                cooldowns = {0: 0.0, 1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0, 5: 0.0}
+
+            scroll_qty = 0
+            if p:
+                try:
+                    item_enrage = p.get_item_inventory("Scroll of Enrage")
+                    if item_enrage:
+                        scroll_qty = item_enrage.qty
+                except Exception:
+                    scroll_qty = 0
+
             return {
                 "running": True,
                 "is_connected": b.is_client_connected,
@@ -2352,6 +2528,8 @@ class UltraApi:
                 "map": getattr(b, "strMapName", "") or "-",
                 "cell": p.CELL,
                 "pad": p.PAD,
+                "cooldowns": cooldowns,
+                "scroll_enrage_qty": scroll_qty,
             }
         except Exception as e:
             return {"running": True, "username": thread.username, "role": thread.role, "error": str(e)}
@@ -2413,6 +2591,32 @@ class UltraSpeakerApi(UltraApi):
                 "cape": _spec_name(loadout.cape) if loadout else "",
                 "scroll": (loadout.scroll if loadout else "") or "",
             })
+        return out
+
+
+class UltraGramielApi(UltraApi):
+    kind = "gramiel"
+    BOSS = "grammiel"
+
+    def __init__(self):
+        super().__init__("ultra_gramiel_config.json")
+
+    def _default_role(self, slot):
+        return str(slot)
+
+    def get_slots(self):
+        """Per loadout slot (1-4), the class, scroll, and crystal kill order for Gramiel."""
+        from bot.ultra import config as ultra_config
+        out = {}
+        table = ultra_config.LOADOUTS.get(self.BOSS, {})
+        for slot in (1, 2, 3, 4):
+            loadout = table.get(slot)
+            if loadout:
+                out[str(slot)] = {
+                    "cls": loadout.cls,
+                    "scroll": loadout.scroll or "",
+                    "kill_order": list(loadout.kill_order or ()),
+                }
         return out
 
 
@@ -2528,7 +2732,7 @@ class WeeklyDoomApi:
 class CombinedApi:
     def __init__(self, aqw_api, slavery_api, temple_api, eclipse_api,
                  players_api=None, ultra_daily_api=None, ultra_speaker_api=None,
-                 weekly_doom_api=None):
+                 weekly_doom_api=None, ultra_gramiel_api=None):
         self._aqw_api = aqw_api
         self._slavery_api = slavery_api
         self._temple_api = temple_api
@@ -2536,6 +2740,7 @@ class CombinedApi:
         self._players_api = players_api
         self._ultra_daily_api = ultra_daily_api
         self._ultra_speaker_api = ultra_speaker_api
+        self._ultra_gramiel_api = ultra_gramiel_api
         self._weekly_doom_api = weekly_doom_api
         self._window = None
         #: Which menu is on screen; used to route unregistered-thread logs.
@@ -2591,6 +2796,8 @@ class CombinedApi:
             self._ultra_daily_api.set_window(window)
         if self._ultra_speaker_api:
             self._ultra_speaker_api.set_window(window)
+        if self._ultra_gramiel_api:
+            self._ultra_gramiel_api.set_window(window)
         if self._weekly_doom_api:
             self._weekly_doom_api.set_window(window)
 
@@ -2617,6 +2824,8 @@ class CombinedApi:
                 self._ultra_daily_api.handle_log("System", message)
             elif tab == "ultra_speaker" and self._ultra_speaker_api:
                 self._ultra_speaker_api.handle_log("System", message)
+            elif tab == "ultra_gramiel" and self._ultra_gramiel_api:
+                self._ultra_gramiel_api.handle_log("System", message)
         except Exception:
             pass
 
@@ -2676,6 +2885,27 @@ class CombinedApi:
     def ultra_speaker_stop_party(self):
         return self._ultra_speaker_api.stop_party(user_triggered=True)
 
+    def ultra_gramiel_load_config(self):
+        return self._ultra_gramiel_api.load_config()
+
+    def ultra_gramiel_save_config(self, config):
+        return self._ultra_gramiel_api.save_config(config)
+
+    def ultra_gramiel_reset_config(self):
+        return self._ultra_gramiel_api.reset_config()
+
+    def ultra_gramiel_get_status(self):
+        return self._ultra_gramiel_api.get_status()
+
+    def ultra_gramiel_get_slots(self):
+        return self._ultra_gramiel_api.get_slots()
+
+    def ultra_gramiel_start_party(self, config):
+        return self._ultra_gramiel_api.start_party(config)
+
+    def ultra_gramiel_stop_party(self):
+        return self._ultra_gramiel_api.stop_party(user_triggered=True)
+
     # --- NAMESPACED API FOR WEEKLY DOOM ---
     def weekly_doom_load_config(self):
         return self._weekly_doom_api.load_config()
@@ -2710,6 +2940,9 @@ class CombinedApi:
 
     def aqw_select_script(self):
         return self._aqw_api.select_script()
+
+    def aqw_get_script_commands(self, bot_path, bot_external=False, bot_parent_dir=""):
+        return self._aqw_api.get_script_commands(bot_path, bot_external, bot_parent_dir)
 
     def aqw_start_bots(self, config):
         return self._aqw_api.start_bots(config)
@@ -2838,6 +3071,11 @@ class CombinedApi:
         except Exception:
             pass
         try:
+            if self._ultra_gramiel_api:
+                self._ultra_gramiel_api.stop_party(user_triggered=True)
+        except Exception:
+            pass
+        try:
             if self._weekly_doom_api:
                 self._weekly_doom_api.stop_bots()
         except Exception:
@@ -2923,6 +3161,13 @@ class CombinedApi:
         except Exception:
             ultra_speaker_status = {"running": False}
 
+        ultra_gramiel_status = {"running": False}
+        try:
+            if self._ultra_gramiel_api:
+                ultra_gramiel_status = self._ultra_gramiel_api.get_status()
+        except Exception:
+            ultra_gramiel_status = {"running": False}
+
         return {
             "aqw": aqw_status,
             "slavery": slavery_status,
@@ -2930,6 +3175,7 @@ class CombinedApi:
             "eclipse": eclipse_status,
             "ultra_daily": ultra_daily_status,
             "ultra_speaker": ultra_speaker_status,
+            "ultra_gramiel": ultra_gramiel_status,
             "system_stats": {
                 "cpu": cpu_pct,
                 "memory": mem_mb
@@ -2964,6 +3210,7 @@ def serve_injected_html(filepath, bot_type):
                             get_statuses: () => topApi.aqw_get_statuses(),
                             get_items: (k) => topApi.aqw_get_items(k),
                             select_script: () => topApi.aqw_select_script(),
+                            get_script_commands: (p, ext, pd) => topApi.aqw_get_script_commands(p, ext, pd),
                             start_bots: (cfg) => topApi.aqw_start_bots(cfg),
                             start_one: (acc) => topApi.aqw_start_one(acc),
                             stop_one: (k) => topApi.aqw_stop_one(k),
@@ -2991,7 +3238,10 @@ def serve_injected_html(filepath, bot_type):
                             toggle_pause_slaves: (p) => topApi.toggle_pause_slaves(p),
                             update_slave_taunter: (u, t) => topApi.update_slave_taunter(u, t),
                             get_version: () => topApi.get_version(),
-                            list_players: () => topApi.players_list()
+                            list_players: () => topApi.players_list(),
+                            get_telemetry: (u) => topApi.slavery_get_telemetry(u),
+                            slavery_get_telemetry: (u) => topApi.slavery_get_telemetry(u),
+                            pickup_drop: (u, item_id) => topApi.pickup_drop(u, item_id)
                         }
                     };
                 }
@@ -3098,6 +3348,28 @@ def serve_injected_html(filepath, bot_type):
                             get_roles: () => topApi.ultra_speaker_get_roles(),
                             start_party: (cfg) => topApi.ultra_speaker_start_party(cfg),
                             stop_party: () => topApi.ultra_speaker_stop_party(),
+                            list_players: () => topApi.players_list()
+                        }
+                    };
+                }
+            })();
+            </script>
+            """
+        elif bot_type == "ultra_gramiel":
+            bridge_js = """
+            <script>
+            (function() {
+                if (window.parent && window.parent.pywebview) {
+                    const topApi = window.parent.pywebview.api;
+                    window.pywebview = {
+                        api: {
+                            load_config: () => topApi.ultra_gramiel_load_config(),
+                            save_config: (cfg) => topApi.ultra_gramiel_save_config(cfg),
+                            reset_config: () => topApi.ultra_gramiel_reset_config(),
+                            get_status: () => topApi.ultra_gramiel_get_status(),
+                            get_slots: () => topApi.ultra_gramiel_get_slots(),
+                            start_party: (cfg) => topApi.ultra_gramiel_start_party(cfg),
+                            stop_party: () => topApi.ultra_gramiel_stop_party(),
                             list_players: () => topApi.players_list()
                         }
                     };
@@ -3270,11 +3542,12 @@ def run_gui():
     players_api = PlayersApi()
     ultra_daily_api = UltraDailyApi()
     ultra_speaker_api = UltraSpeakerApi()
+    ultra_gramiel_api = UltraGramielApi()
     weekly_doom_api = WeeklyDoomApi()
 
     combined_api = CombinedApi(aqw_api, slavery_api, temple_api, eclipse_api,
                                players_api, ultra_daily_api, ultra_speaker_api,
-                               weekly_doom_api)
+                               weekly_doom_api, ultra_gramiel_api)
     
     unified_redirector_out.combined_api = combined_api
     unified_redirector_err.combined_api = combined_api
@@ -3288,7 +3561,8 @@ def run_gui():
     sub_apps = {
         name: os.path.join(web_dashboard_dir, name)
         for name in ('aqw', 'slavery', 'temple', 'eclipse',
-                     'players', 'ultra_daily', 'ultra_speaker', 'weekly_doom')
+                     'players', 'ultra_daily', 'ultra_speaker', 'ultra_gramiel',
+                     'weekly_doom')
     }
 
     print(f"Loading GUI assets from: {web_dashboard_dir}")
@@ -3407,7 +3681,8 @@ def build_app():
         ("commands", "commands"),
         ("abstracts", "abstracts"),
         ("templates", "templates"),
-        ("bot_cmds", "bot_cmds")
+        ("bot_cmds", "bot_cmds"),
+        ("gbot", "gbot")
     ]
     
     icon_file = "app.icns"
@@ -3428,12 +3703,14 @@ def build_app():
         "--hidden-import=bottle",
         "--hidden-import=webview",
         "--hidden-import=commands",
+        "--hidden-import=commands.statements",
         "--hidden-import=abstracts",
         "--hidden-import=templates",
         "--hidden-import=bot_cmds",
         "--hidden-import=handlers",
         "--hidden-import=model",
         "--hidden-import=core",
+        "--hidden-import=gbot",
         f"--paths={project_root}"
     ]
     
